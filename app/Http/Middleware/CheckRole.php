@@ -4,6 +4,7 @@ namespace App\Http\Middleware;
 
 use Closure;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\Auth;
 
 class CheckRole
 {
@@ -15,8 +16,19 @@ class CheckRole
     {
         $user = $request->user();
 
-        if (! $user || ! in_array($user->peran, $roles)) {
-            abort(403, 'Akses tidak diizinkan.');
+        if (! $user) {
+            return redirect('/masuk');
+        }
+
+        if ($user->status_akun !== 'Aktif') {
+            Auth::logout();
+            $request->session()->invalidate();
+            $request->session()->regenerateToken();
+            abort(403, 'Akun Anda berstatus Nonaktif.');
+        }
+
+        if (! empty($roles) && ! $user->hasRole(...$roles)) {
+            abort(403, 'Akses ditolak: peran Anda tidak berwenang mengakses halaman atau aksi ini.');
         }
 
         return $next($request);

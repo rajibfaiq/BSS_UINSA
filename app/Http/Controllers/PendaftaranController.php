@@ -24,30 +24,72 @@ class PendaftaranController extends Controller
             'nama_lengkap'      => ['required', 'string', 'max:120'],
             'email'             => ['required', 'email', 'max:120'],
             'no_hp'             => ['required', 'string', 'max:25'],
-            'nim_nip_identitas' => ['nullable', 'string', 'max:40'],
-            'alamat'            => ['nullable', 'string'],
-            'password'          => ['required', 'min:8', 'confirmed'],
-            'bukti_pembayaran'  => ['nullable', 'file', 'mimes:jpg,jpeg,png,pdf', 'max:5120'],
+            'nim_nip_identitas' => ['required', 'string', 'max:40'],
+            'kategori'          => ['required', 'in:Mahasiswa,Dosen,Tenaga Kependidikan,Umum'],
+            'alamat'            => ['required', 'string', 'max:500'],
+            'password'          => ['required', 'string', 'min:8', 'confirmed'],
+            'metode_pembayaran' => ['nullable', 'in:Transfer,Tunai di loket'],
+            'bukti_pembayaran'  => ['required', 'file', 'mimes:jpg,jpeg,png,pdf', 'max:5120'],
+        ], [
+            'password.confirmed'         => 'Konfirmasi kata sandi tidak cocok.',
+            'bukti_pembayaran.required'  => 'Bukti pembayaran biaya pendaftaran Rp10.000 wajib diunggah.',
         ]);
 
-        $buktiBayarPath = null;
-        if ($request->hasFile('bukti_pembayaran')) {
-            $buktiBayarPath = $request->file('bukti_pembayaran')->store('bukti-bayar', 'public');
+        $email = trim($data['email']);
+
+        if (User::where('email', $email)->exists()) {
+            return back()->withErrors([
+                'email' => 'Email ini sudah terdaftar sebagai akun sistem.',
+            ])->withInput();
         }
+
+        if (PendaftaranNasabah::where('email', $email)->where('status_pendaftaran', 'Menunggu Verifikasi')->exists()) {
+            return back()->withErrors([
+                'email' => 'Pendaftaran dengan email ini sudah dikirim dan sedang menunggu verifikasi Bendahara.',
+            ])->withInput();
+        }
+
+        $buktiBayarPath = $request->file('bukti_pembayaran')->store('bukti-bayar', 'public');
+        $isRegistrasiUlang = PendaftaranNasabah::where('email', $email)->where('status_pendaftaran', 'Ditolak')->exists();
 
         PendaftaranNasabah::create([
             'nama_lengkap'       => $data['nama_lengkap'],
-            'email'              => $data['email'],
+            'email'              => $email,
             'no_hp'              => $data['no_hp'],
-            'nim_nip_identitas'  => $data['nim_nip_identitas'] ?? null,
-            'alamat'             => $data['alamat'] ?? null,
+            'nim_nip_identitas'  => $data['nim_nip_identitas'],
+            'kategori'           => $data['kategori'],
+            'alamat'             => $data['alamat'],
             'password_hash'      => Hash::make($data['password']),
+            'metode_pembayaran'  => $data['metode_pembayaran'] ?? 'Transfer',
             'bukti_bayar_path'   => $buktiBayarPath,
             'status_pendaftaran' => 'Menunggu Verifikasi',
             'created_at'         => now(),
         ]);
 
-        return redirect('/daftar')->with('success', 'Pendaftaran berhasil dikirim. Menunggu verifikasi dari Bendahara.');
+        $pesan = $isRegistrasiUlang
+            ? 'Registrasi ulang berhasil dikirim dengan bukti pembayaran baru. Menunggu verifikasi Bendahara.'
+            : 'Pendaftaran berhasil dikirim. Menunggu verifikasi dari Bendahara.';
+
+        return redirect('/daftar')->with('success', $pesan);
+    }
+
+    public function cekStatus(Request $request)
+    {
+        $request->validate(['email' => ['required', 'email']]);
+        $pendaftaran = PendaftaranNasabah::where('email', trim($request->email))
+            ->latest('id')
+            ->first();
+
+        if (! $pendaftaran) {
+            return back()->withErrors(['cek_email' => 'Data pendaftaran dengan email tersebut tidak ditemukan.']);
+        }
+
+        return back()->with('status_pendaftaran_info', [
+            'nama_lengkap' => $pendaftaran->nama_lengkap,
+            'email'        => $pendaftaran->email,
+            'status'       => $pendaftaran->status_pendaftaran,
+            'alasan'       => $pendaftaran->alasan_penolakan,
+        ]);
     }
 
     public function verify(int $id)
@@ -58,8 +100,11 @@ class PendaftaranController extends Controller
             return back()->with('error', 'Status pendaftaran bukan Menunggu Verifikasi.');
         }
 
-        DB::transaction(function () use ($pendaftaran) {
-            // 1. Buat user
+        if (User::where('email', $pendaftaran->email)->exists()) {
+            return back()->with('error', 'Akun pengguna dengan email tersebut sudah terdaftar.');
+        }
+
+        $noRekening = DB::transaction(function () use ($pendaftaran) {
             $user = User::create([
                 'nama_lengkap'  => $pendaftaran->nama_lengkap,
                 'email'         => $pendaftaran->email,
@@ -68,17 +113,16 @@ class PendaftaranController extends Controller
                 'status_akun'   => 'Aktif',
             ]);
 
-            // 2. Buat nasabah
             $nasabah = Nasabah::create([
                 'user_id'           => $user->id,
                 'no_rekening'       => Nasabah::generateNoRekening(),
                 'nim_nip_identitas' => $pendaftaran->nim_nip_identitas,
+                'kategori'          => $pendaftaran->kategori ?? 'Mahasiswa',
                 'no_hp'             => $pendaftaran->no_hp,
                 'alamat'            => $pendaftaran->alamat,
                 'tanggal_bergabung' => now()->toDateString(),
             ]);
 
-            // 3. Buat buku tabungan
             BukuTabungan::create([
                 'nasabah_id'               => $nasabah->id,
                 'saldo_fix_total'          => 0,
@@ -87,7 +131,6 @@ class PendaftaranController extends Controller
                 'updated_at'               => now(),
             ]);
 
-            // 4. Update pendaftaran
             $pendaftaran->update([
                 'status_pendaftaran' => 'Aktif',
                 'diverifikasi_oleh'  => auth()->id(),
@@ -100,35 +143,46 @@ class PendaftaranController extends Controller
                 'pendaftaran_nasabah',
                 $pendaftaran->id,
                 ['status' => 'Menunggu Verifikasi'],
-                ['status' => 'Aktif', 'no_rekening' => $nasabah->no_rekening]
+                ['status' => 'Aktif', 'no_rekening' => $nasabah->no_rekening, 'user_id' => $user->id]
             );
+
+            return $nasabah->no_rekening;
         });
 
-        return back()->with('success', 'Pendaftaran berhasil diverifikasi. Akun nasabah aktif!');
+        return back()->with('success', "Pendaftaran {$pendaftaran->nama_lengkap} diverifikasi. Akun aktif dengan No. Rekening {$noRekening}.");
     }
 
     public function reject(Request $request, int $id)
     {
-        $request->validate(['alasan' => ['nullable', 'string']]);
+        $request->validate(['alasan' => ['nullable', 'string', 'max:500']]);
 
         $pendaftaran = PendaftaranNasabah::findOrFail($id);
 
-        $pendaftaran->update([
-            'status_pendaftaran' => 'Ditolak',
-            'alasan_penolakan'   => $request->alasan,
-            'diverifikasi_oleh'  => auth()->id(),
-            'diverifikasi_at'    => now(),
-        ]);
+        if ($pendaftaran->status_pendaftaran !== 'Menunggu Verifikasi') {
+            return back()->with('error', 'Status pendaftaran bukan Menunggu Verifikasi.');
+        }
 
-        AuditLog::catat(
-            auth()->user(),
-            'Tolak pendaftaran nasabah',
-            'pendaftaran_nasabah',
-            $pendaftaran->id,
-            null,
-            ['status' => 'Ditolak', 'alasan' => $request->alasan]
-        );
+        DB::transaction(function () use ($pendaftaran, $request) {
+            $before = ['status_pendaftaran' => $pendaftaran->status_pendaftaran];
 
-        return back()->with('success', 'Pendaftaran ditolak.');
+            $pendaftaran->update([
+                'status_pendaftaran' => 'Ditolak',
+                'alasan_penolakan'   => $request->alasan ?: 'Bukti pembayaran atau data tidak valid.',
+                'diverifikasi_oleh'  => auth()->id(),
+                'diverifikasi_at'    => now(),
+            ]);
+
+            AuditLog::catat(
+                auth()->user(),
+                'Tolak pendaftaran nasabah',
+                'pendaftaran_nasabah',
+                $pendaftaran->id,
+                $before,
+                ['status_pendaftaran' => 'Ditolak'],
+                $pendaftaran->alasan_penolakan
+            );
+        });
+
+        return back()->with('success', 'Pendaftaran ditolak. Calon nasabah dapat melakukan registrasi ulang.');
     }
 }

@@ -18,6 +18,7 @@ class User extends Authenticatable
         'email',
         'password_hash',
         'role',
+        'secondary_role',
         'status_akun',
     ];
 
@@ -83,6 +84,25 @@ class User extends Authenticatable
 
     public function hasRole(string ...$roles): bool
     {
-        return in_array($this->role, $roles);
+        return in_array($this->role, $roles, true)
+            || ($this->secondary_role && in_array($this->secondary_role, $roles, true));
+    }
+
+    /**
+     * Validasi aturan pemisahan tugas (NFR-05 / BR-13).
+     */
+    public static function melanggarPemisahanTugas(string $primaryRole, ?string $secondaryRole): bool
+    {
+        if (! $secondaryRole || $secondaryRole === $primaryRole) {
+            return false;
+        }
+
+        foreach (config('bss.forbidden_role_combinations', []) as $pair) {
+            if (in_array($primaryRole, $pair, true) && in_array($secondaryRole, $pair, true)) {
+                return true;
+            }
+        }
+
+        return false;
     }
 }

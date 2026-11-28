@@ -41,4 +41,9 @@ class SandiSampah extends Model
     {
         return $query->where('is_active', true);
     }
+
+    public function digunakanDiTransaksi(): bool
+    {
+        return $this->setorans()->exists() || $this->tarifPeriodes()->exists();
+    }
 }

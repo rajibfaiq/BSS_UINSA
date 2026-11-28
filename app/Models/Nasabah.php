@@ -12,6 +12,7 @@ class Nasabah extends Model
         'user_id',
         'no_rekening',
         'nim_nip_identitas',
+        'kategori',
         'no_hp',
         'alamat',
         'tanggal_bergabung',

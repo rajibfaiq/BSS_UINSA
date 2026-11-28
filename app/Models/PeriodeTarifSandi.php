@@ -35,4 +35,14 @@ class PeriodeTarifSandi extends Model
     {
         return $this->belongsTo(SandiSampah::class, 'sandi_id');
     }
+
+    public function hitungHargaFix(): void
+    {
+        if ($this->tarif_margin_per_kg === null) {
+            $this->harga_fix_per_kg = null;
+        } else {
+            $this->harga_fix_per_kg = round((float) $this->harga_acuan_periode - (float) $this->tarif_margin_per_kg, 2);
+        }
+        $this->save();
+    }
 }

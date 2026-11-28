@@ -15,35 +15,59 @@ class SetoranController extends Controller
 {
     public function store(Request $request)
     {
+        // Normalisasi tanda koma desimal Indonesia (misal 1,250 -> 1.250) sebelum validasi (FR-05)
+        if ($request->has('items') && is_array($request->items)) {
+            $items = $request->items;
+            foreach ($items as $idx => $item) {
+                if (isset($item['berat_kg'])) {
+                    $items[$idx]['berat_kg'] = str_replace(',', '.', trim((string) $item['berat_kg']));
+                }
+            }
+            $request->merge(['items' => $items]);
+        }
+
         $data = $request->validate([
-            'nasabah_id' => ['required', 'exists:nasabah,id'],
-            'items'      => ['required', 'array', 'min:1'],
+            'nasabah_id'       => ['required', 'exists:nasabah,id'],
+            'items'            => ['required', 'array', 'min:1'],
             'items.*.sandi_id' => ['required', 'exists:sandi_sampah,id'],
             'items.*.berat_kg' => ['required', 'numeric', 'gt:0', 'regex:/^\d+(\.\d{1,3})?$/'],
+        ], [
+            'items.*.berat_kg.gt'    => 'Berat setoran harus lebih dari 0 kg.',
+            'items.*.berat_kg.regex' => 'Format berat maksimal 3 angka desimal (contoh: 1.250 kg).',
         ]);
 
         $nasabah = Nasabah::with('user')->findOrFail($data['nasabah_id']);
         if (! $nasabah->user || $nasabah->user->status_akun !== 'Aktif') {
-            return back()->withErrors(['nasabah_id' => 'Nasabah tidak aktif.']);
+            return back()->withErrors(['nasabah_id' => 'Nasabah tidak ditemukan atau berstatus Nonaktif.'])->withInput();
         }
 
-        // Cari atau buat periode berjalan
-        $periode = PeriodePengepulan::where('status', 'Berjalan')->first();
-        if (! $periode) {
-            $periode = PeriodePengepulan::create([
-                'kode_periode'   => 'PG-' . date('Y-m-') . (PeriodePengepulan::count() + 1),
-                'tanggal_mulai'  => now(),
-                'total_berat_kg' => 0,
-                'status'         => 'Berjalan',
-                'created_at'     => now(),
-            ]);
+        // Validasi semua sandi aktif
+        foreach ($data['items'] as $idx => $item) {
+            $sandi = SandiSampah::find($item['sandi_id']);
+            if (! $sandi || ! $sandi->is_active) {
+                return back()->withErrors(["items.{$idx}.sandi_id" => 'Sandi sampah tidak valid atau tidak aktif.'])->withInput();
+            }
         }
 
-        DB::transaction(function () use ($data, $nasabah, $periode) {
+        $hasil = DB::transaction(function () use ($data, $nasabah) {
+            $periode = PeriodePengepulan::where('status', 'Berjalan')->lockForUpdate()->first();
+            if (! $periode) {
+                $periode = PeriodePengepulan::create([
+                    'kode_periode'   => PeriodePengepulan::generateKodePeriode(),
+                    'tanggal_mulai'  => now(),
+                    'total_berat_kg' => 0,
+                    'status'         => 'Berjalan',
+                    'created_at'     => now(),
+                ]);
+            }
+
+            $createdNotas = [];
+            $totalBeratBatch = 0.0;
+
             foreach ($data['items'] as $item) {
                 $sandi = SandiSampah::findOrFail($item['sandi_id']);
                 $berat = round((float) $item['berat_kg'], 3);
-                $hargaSnapshot = $sandi->harga_acuan;
+                $hargaSnapshot = (float) $sandi->harga_acuan;
                 $estimasi = round($berat * $hargaSnapshot, 2);
 
                 $setoran = SetoranSampah::create([
@@ -60,29 +84,22 @@ class SetoranController extends Controller
                     'created_at'           => now(),
                 ]);
 
-                // Update akumulasi periode
-                $periode->increment('total_berat_kg', $berat);
-                $periode->refresh();
+                $totalBeratBatch = round($totalBeratBatch + $berat, 3);
+                $createdNotas[] = $setoran->kode_nota;
 
-                // Update tarif sandi di periode
+                // Update atau buat baris periode_tarif_sandi (tarif_margin_per_kg tetap NULL hingga diisi Ketua - FR-12)
                 $pts = PeriodeTarifSandi::firstOrCreate(
                     ['periode_id' => $periode->id, 'sandi_id' => $sandi->id],
-                    ['harga_acuan_periode' => $hargaSnapshot, 'total_berat_sandi_kg' => 0]
+                    [
+                        'total_berat_sandi_kg' => 0,
+                        'harga_acuan_periode'  => $hargaSnapshot,
+                        'tarif_margin_per_kg'  => null,
+                        'harga_fix_per_kg'     => null,
+                    ]
                 );
-                $pts->increment('total_berat_sandi_kg', $berat);
-
-                // Auto-terbentuk jika akumulasi >= 1000 kg (±1 ton)
-                if ($periode->total_berat_kg >= 1000 && $periode->status === 'Berjalan') {
-                    $periode->update([
-                        'status'            => 'Terbentuk',
-                        'tanggal_terbentuk' => now(),
-                    ]);
-
-                    // Kunci setoran dalam periode
-                    SetoranSampah::where('periode_id', $periode->id)
-                        ->where('status', 'Tercatat')
-                        ->update(['status' => 'Terkunci']);
-                }
+                $pts->total_berat_sandi_kg = round((float) $pts->total_berat_sandi_kg + $berat, 3);
+                $pts->harga_acuan_periode = $hargaSnapshot;
+                $pts->save();
 
                 AuditLog::catat(
                     auth()->user(),
@@ -93,23 +110,69 @@ class SetoranController extends Controller
                     $setoran->toArray()
                 );
             }
+
+            // Tambahkan berat seluruh nota ke periode berjalan tanpa memecah nota pemicu (FR-11 / BR-06)
+            $periode->total_berat_kg = round((float) $periode->total_berat_kg + $totalBeratBatch, 3);
+            $periode->save();
+
+            $periodeTerbentuk = false;
+            $threshold = (float) config('bss.periode_threshold_kg', 1000.0);
+
+            if ((float) $periode->total_berat_kg >= $threshold && $periode->status === 'Berjalan') {
+                $periode->update([
+                    'status'            => 'Terbentuk',
+                    'tanggal_terbentuk' => now(),
+                ]);
+
+                SetoranSampah::where('periode_id', $periode->id)
+                    ->where('status', 'Tercatat')
+                    ->update(['status' => 'Terkunci']);
+
+                AuditLog::catat(
+                    auth()->user(),
+                    'Pembentukan periode pengepulan otomatis (>= 1.000 kg)',
+                    'periode_pengepulan',
+                    $periode->id,
+                    ['status' => 'Berjalan'],
+                    ['status' => 'Terbentuk', 'total_berat_kg' => $periode->total_berat_kg]
+                );
+
+                $periodeTerbentuk = true;
+            }
+
+            return [
+                'notas'             => $createdNotas,
+                'periode_kode'      => $periode->kode_periode,
+                'periode_terbentuk' => $periodeTerbentuk,
+            ];
         });
 
-        return back()->with('success', 'Setoran berhasil dicatat.');
+        $msg = 'Setoran berhasil dicatat (' . implode(', ', $hasil['notas']) . ').';
+        if ($hasil['periode_terbentuk']) {
+            $msg .= " Akumulasi mencapai >= 1.000 kg sehingga periode {$hasil['periode_kode']} otomatis terbentuk dan setoran dikunci.";
+        }
+
+        return back()->with('success', $msg);
     }
 
     public function void(Request $request, int $id)
     {
-        $request->validate(['alasan' => ['required', 'string', 'min:5']]);
+        $request->validate([
+            'alasan' => ['required', 'string', 'min:3', 'max:500'],
+        ], [
+            'alasan.required' => 'Alasan pembatalan (void) wajib diisi.',
+        ]);
 
         $setoran = SetoranSampah::findOrFail($id);
 
-        if ($setoran->petugas_id !== auth()->id()) {
-            abort(403, 'Hanya petugas pencatat yang dapat membatalkan setoran ini.');
+        if ((int) $setoran->petugas_id !== (int) auth()->id()) {
+            abort(403, 'Hanya petugas pencatat yang dapat membatalkan (void) transaksi ini.');
         }
 
         if ($setoran->status !== 'Tercatat') {
-            return back()->withErrors(['void' => 'Setoran sudah terkunci dan tidak dapat di-void.']);
+            return back()->withErrors([
+                'void' => 'Transaksi sudah terkunci atau sudah di-void sehingga tidak dapat dibatalkan.',
+            ]);
         }
 
         DB::transaction(function () use ($setoran, $request) {
@@ -119,10 +182,28 @@ class SetoranController extends Controller
                 'status'      => 'Void',
                 'alasan_void' => $request->alasan,
                 'void_at'     => now(),
+                'void_oleh'   => auth()->id(),
             ]);
 
             if ($setoran->periode_id) {
-                $setoran->periode->decrement('total_berat_kg', $setoran->berat_kg);
+                $periode = PeriodePengepulan::where('id', $setoran->periode_id)->lockForUpdate()->first();
+                if ($periode) {
+                    $periode->total_berat_kg = max(0, round((float) $periode->total_berat_kg - (float) $setoran->berat_kg, 3));
+                    $periode->save();
+
+                    $pts = PeriodeTarifSandi::where('periode_id', $periode->id)
+                        ->where('sandi_id', $setoran->sandi_id)
+                        ->first();
+                    if ($pts) {
+                        $sisa = round((float) $pts->total_berat_sandi_kg - (float) $setoran->berat_kg, 3);
+                        if ($sisa <= 0) {
+                            $pts->delete();
+                        } else {
+                            $pts->total_berat_sandi_kg = $sisa;
+                            $pts->save();
+                        }
+                    }
+                }
             }
 
             AuditLog::catat(
@@ -136,6 +217,6 @@ class SetoranController extends Controller
             );
         });
 
-        return back()->with('success', 'Setoran berhasil di-void.');
+        return back()->with('success', "Setoran {$setoran->kode_nota} berhasil di-void.");
     }
 }

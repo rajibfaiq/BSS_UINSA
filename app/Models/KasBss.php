@@ -39,12 +39,28 @@ class KasBss extends Model
 
     public static function hitungSaldo(): float
     {
-        $last = static::orderByDesc('id')->first();
-        if ($last) {
-            return (float) $last->saldo_berjalan;
+        $masuk = (float) static::where('jenis_arus', 'Pemasukan')->sum('nominal');
+        $keluar = (float) static::where('jenis_arus', 'Pengeluaran')->sum('nominal');
+        return round($masuk - $keluar, 2);
+    }
+
+    /**
+     * Hitung ulang saldo_berjalan seluruh transaksi Kas BSS secara kronologis (FR-22).
+     */
+    public static function hitungUlangSaldoBerjalan(): void
+    {
+        $rows = static::orderBy('tanggal_transaksi')->orderBy('id')->get();
+        $running = 0.0;
+        foreach ($rows as $row) {
+            if ($row->jenis_arus === 'Pemasukan') {
+                $running = round($running + (float) $row->nominal, 2);
+            } else {
+                $running = round($running - (float) $row->nominal, 2);
+            }
+            if ((float) $row->saldo_berjalan !== $running) {
+                $row->saldo_berjalan = $running;
+                $row->save();
+            }
         }
-        $masuk = static::where('jenis_arus', 'Pemasukan')->sum('nominal');
-        $keluar = static::where('jenis_arus', 'Pengeluaran')->sum('nominal');
-        return (float) $masuk - (float) $keluar;
     }
 }

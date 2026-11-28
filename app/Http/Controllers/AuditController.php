@@ -10,11 +10,12 @@ class AuditController extends Controller
     public function index(Request $request)
     {
         $logs = AuditLog::with('user')
-            ->when($request->search, fn($q, $s) => $q->where('aktivitas', 'like', "%$s%")
-                ->orWhere('objek_id', 'like', "%$s%"))
-            ->latest()
+            ->when($request->search, fn ($q, $s) => $q->where('aksi', 'like', "%{$s}%")
+                ->orWhere('nama_tabel', 'like', "%{$s}%")
+                ->orWhere('alasan', 'like', "%{$s}%"))
+            ->orderByDesc('id')
             ->paginate(30);
 
-        return view('portal.audit', compact('logs'));
+        return response()->json($logs);
     }
 }

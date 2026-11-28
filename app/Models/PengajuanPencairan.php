@@ -11,8 +11,11 @@ class PengajuanPencairan extends Model
     public $timestamps = false;
 
     protected $fillable = [
+        'kode_pengajuan',
         'nasabah_id',
         'nominal',
+        'metode',
+        'catatan',
         'status',
         'kode_verifikasi',
         'alasan_penolakan',
@@ -21,6 +24,12 @@ class PengajuanPencairan extends Model
         'selesai_at',
         'created_at',
     ];
+
+    public static function generateKodePengajuan(): string
+    {
+        $last = static::orderByDesc('id')->value('id') ?? 0;
+        return sprintf('PC-%04d', $last + 1);
+    }
 
     protected $casts = [
         'nominal' => 'decimal:2',

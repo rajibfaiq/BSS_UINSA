@@ -4,81 +4,210 @@ namespace App\Http\Controllers;
 
 use App\Models\AuditLog;
 use App\Models\BukuTabungan;
+use App\Models\Nasabah;
 use App\Models\User;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Hash;
 
 class PenggunaController extends Controller
 {
-    public function index()
-    {
-        $pengguna = User::orderBy('name')->paginate(25);
-        return view('portal.admin.pengguna', compact('pengguna'));
-    }
-
     public function store(Request $request)
     {
         $data = $request->validate([
-            'name'     => ['required', 'string', 'max:255'],
-            'email'    => ['required', 'email', 'unique:users,email'],
-            'peran'    => ['required', 'in:nasabah,petugas,bendahara,ketua'],
-            'password' => ['required', 'min:8'],
+            'nama_lengkap'      => ['required', 'string', 'max:120'],
+            'email'             => ['required', 'email', 'max:120', 'unique:users,email'],
+            'role'              => ['required', 'in:nasabah,petugas,bendahara,ketua,admin'],
+            'secondary_role'    => ['nullable', 'in:nasabah,petugas,bendahara,ketua,admin'],
+            'password'          => ['required', 'string', 'min:8'],
+            'no_hp'             => ['nullable', 'string', 'max:25'],
+            'nim_nip_identitas' => ['nullable', 'string', 'max:40'],
+            'kategori'          => ['nullable', 'in:Mahasiswa,Dosen,Tenaga Kependidikan,Umum'],
+            'alamat'            => ['nullable', 'string', 'max:500'],
+        ], [
+            'email.unique' => 'Email sudah terdaftar di sistem.',
         ]);
 
-        // Aturan pemisahan tugas: Admin tidak bisa merangkap peran lain melalui form ini
-        $user = User::create([
-            'name'       => $data['name'],
-            'email'      => $data['email'],
-            'password'   => Hash::make($data['password']),
-            'peran'      => $data['peran'],
-            'status_akun'=> 'Aktif',
-            'no_rekening'=> $data['peran'] === 'nasabah' ? User::generateNoRekening() : null,
-        ]);
+        $secondary = ! empty($data['secondary_role']) && $data['secondary_role'] !== $data['role']
+            ? $data['secondary_role']
+            : null;
 
-        if ($data['peran'] === 'nasabah') {
-            BukuTabungan::create(['nasabah_id' => $user->id, 'saldo_fix' => 0, 'saldo_tertahan' => 0]);
+        if (User::melanggarPemisahanTugas($data['role'], $secondary)) {
+            return back()->withErrors([
+                'role' => "Kombinasi peran {$data['role']} + {$secondary} melanggar aturan pemisahan tugas (Segregation of Duties).",
+            ])->withInput();
         }
 
-        AuditLog::catat(auth()->user(), 'Buat pengguna', 'User', $user->id, null, ['name' => $user->name, 'peran' => $user->peran]);
+        $user = DB::transaction(function () use ($data, $secondary) {
+            $user = User::create([
+                'nama_lengkap'   => trim($data['nama_lengkap']),
+                'email'          => trim($data['email']),
+                'password_hash'  => Hash::make($data['password']),
+                'role'           => $data['role'],
+                'secondary_role' => $secondary,
+                'status_akun'    => 'Aktif',
+            ]);
 
-        return back()->with('success', "Akun {$user->name} berhasil dibuat.");
+            if ($data['role'] === 'nasabah' || $secondary === 'nasabah') {
+                $nasabah = Nasabah::create([
+                    'user_id'           => $user->id,
+                    'no_rekening'       => Nasabah::generateNoRekening(),
+                    'nim_nip_identitas' => $data['nim_nip_identitas'] ?? null,
+                    'kategori'          => $data['kategori'] ?? 'Mahasiswa',
+                    'no_hp'             => $data['no_hp'] ?? null,
+                    'alamat'            => $data['alamat'] ?? null,
+                    'tanggal_bergabung' => now()->toDateString(),
+                ]);
+
+                BukuTabungan::create([
+                    'nasabah_id'               => $nasabah->id,
+                    'saldo_fix_total'          => 0,
+                    'saldo_tertahan_pencairan' => 0,
+                    'saldo_tersedia'           => 0,
+                    'updated_at'               => now(),
+                ]);
+            }
+
+            AuditLog::catat(
+                auth()->user(),
+                'Buat pengguna baru',
+                'users',
+                $user->id,
+                null,
+                ['nama_lengkap' => $user->nama_lengkap, 'email' => $user->email, 'role' => $user->role, 'secondary_role' => $user->secondary_role]
+            );
+
+            return $user;
+        });
+
+        return back()->with('success', "Akun {$user->nama_lengkap} berhasil dibuat.");
     }
 
     public function update(Request $request, int $id)
     {
         $user = User::findOrFail($id);
+
         $data = $request->validate([
-            'name'       => ['required', 'string'],
-            'peran'      => ['required', 'in:nasabah,petugas,bendahara,ketua'],
-            'status_akun'=> ['required', 'in:Aktif,Nonaktif'],
+            'nama_lengkap'   => ['required', 'string', 'max:120'],
+            'role'           => ['required', 'in:nasabah,petugas,bendahara,ketua,admin'],
+            'secondary_role' => ['nullable', 'in:nasabah,petugas,bendahara,ketua,admin'],
+            'status_akun'    => ['required', 'in:Aktif,Nonaktif'],
         ]);
 
-        $before = $user->only(['name', 'peran', 'status_akun']);
-        $user->update($data);
-        AuditLog::catat(auth()->user(), 'Ubah pengguna', 'User', $user->id, $before, $data);
+        $secondary = ! empty($data['secondary_role']) && $data['secondary_role'] !== $data['role']
+            ? $data['secondary_role']
+            : null;
 
-        return back()->with('success', "Data {$user->name} berhasil diperbarui.");
+        if (User::melanggarPemisahanTugas($data['role'], $secondary)) {
+            return back()->withErrors([
+                'role' => "Kombinasi peran {$data['role']} + {$secondary} melanggar aturan pemisahan tugas (Segregation of Duties).",
+            ])->withInput();
+        }
+
+        if ((int) $user->id === (int) auth()->id() && $data['status_akun'] === 'Nonaktif') {
+            return back()->withErrors(['status_akun' => 'Anda tidak dapat menonaktifkan akun Anda sendiri.']);
+        }
+
+        DB::transaction(function () use ($user, $data, $secondary) {
+            $before = $user->only(['nama_lengkap', 'role', 'secondary_role', 'status_akun']);
+
+            $user->update([
+                'nama_lengkap'   => trim($data['nama_lengkap']),
+                'role'           => $data['role'],
+                'secondary_role' => $secondary,
+                'status_akun'    => $data['status_akun'],
+            ]);
+
+            if (($data['role'] === 'nasabah' || $secondary === 'nasabah') && ! $user->nasabah) {
+                $nasabah = Nasabah::create([
+                    'user_id'           => $user->id,
+                    'no_rekening'       => Nasabah::generateNoRekening(),
+                    'tanggal_bergabung' => now()->toDateString(),
+                ]);
+
+                BukuTabungan::create([
+                    'nasabah_id'               => $nasabah->id,
+                    'saldo_fix_total'          => 0,
+                    'saldo_tertahan_pencairan' => 0,
+                    'saldo_tersedia'           => 0,
+                    'updated_at'               => now(),
+                ]);
+            }
+
+            AuditLog::catat(
+                auth()->user(),
+                'Perbarui pengguna dan peran',
+                'users',
+                $user->id,
+                $before,
+                $user->only(['nama_lengkap', 'role', 'secondary_role', 'status_akun'])
+            );
+        });
+
+        return back()->with('success', "Data pengguna {$user->nama_lengkap} berhasil diperbarui.");
     }
 
-    /** Nonaktifkan akun nasabah (tidak dihapus) */
-    public function deactivate(int $id)
+    /**
+     * Nonaktifkan akun nasabah/pengguna yang mengundurkan diri tanpa menghapus riwayat (FR-29 / BR-12).
+     */
+    public function deactivate(Request $request, int $id)
     {
         $user = User::findOrFail($id);
-        $before = ['status_akun' => $user->status_akun];
-        $user->update(['status_akun' => 'Nonaktif']);
-        AuditLog::catat(auth()->user(), 'Nonaktifkan akun', 'User', $user->id, $before, ['status_akun' => 'Nonaktif']);
 
-        return back()->with('success', "Akun {$user->name} dinonaktifkan. Riwayat transaksi tetap tersimpan.");
+        if ((int) $user->id === (int) auth()->id()) {
+            return back()->withErrors(['deactivate' => 'Tidak dapat menonaktifkan akun sendiri.']);
+        }
+
+        $alasan = $request->input('alasan', 'Pengunduran diri / penonaktifan oleh Admin');
+
+        DB::transaction(function () use ($user, $alasan) {
+            $before = ['status_akun' => $user->status_akun];
+            $user->update(['status_akun' => 'Nonaktif']);
+
+            AuditLog::catat(
+                auth()->user(),
+                'Nonaktifkan akun pengguna',
+                'users',
+                $user->id,
+                $before,
+                ['status_akun' => 'Nonaktif'],
+                $alasan
+            );
+        });
+
+        return back()->with('success', "Akun {$user->nama_lengkap} dinonaktifkan. Identitas, buku tabungan, dan riwayat transaksi tetap tersimpan.");
     }
 
-    /** Reset kata sandi (Admin) */
+    /**
+     * Reset kata sandi cadangan oleh Admin setelah verifikasi identitas langsung (FR-33 / UC-12 S-1).
+     */
     public function resetPassword(Request $request, int $id)
     {
-        $request->validate(['password' => ['required', 'min:8']]);
-        $user = User::findOrFail($id);
-        $user->update(['password' => Hash::make($request->password)]);
-        AuditLog::catat(auth()->user(), 'Reset kata sandi', 'User', $user->id);
+        $data = $request->validate([
+            'password' => ['required', 'string', 'min:8', 'confirmed'],
+            'alasan'   => ['nullable', 'string', 'max:500'],
+        ], [
+            'password.confirmed' => 'Konfirmasi kata sandi tidak cocok.',
+        ]);
 
-        return back()->with('success', "Kata sandi {$user->name} berhasil direset.");
+        $user = User::findOrFail($id);
+
+        DB::transaction(function () use ($user, $data) {
+            $user->update([
+                'password_hash' => Hash::make($data['password']),
+            ]);
+
+            AuditLog::catat(
+                auth()->user(),
+                'Reset kata sandi cadangan oleh Admin',
+                'users',
+                $user->id,
+                null,
+                ['email' => $user->email],
+                $data['alasan'] ?? 'Verifikasi identitas langsung oleh Admin'
+            );
+        });
+
+        return back()->with('success', "Kata sandi {$user->nama_lengkap} berhasil direset. Kata sandi lama tidak lagi berlaku.");
     }
 }

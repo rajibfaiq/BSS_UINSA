@@ -2,11 +2,16 @@
 
 namespace Database\Seeders;
 
+use App\Models\AuditLog;
 use App\Models\BukuTabungan;
+use App\Models\DanaTabunganNasabah;
 use App\Models\KasBss;
 use App\Models\Nasabah;
+use App\Models\PendaftaranNasabah;
+use App\Models\PengajuanPencairan;
 use App\Models\PeriodePengepulan;
 use App\Models\PeriodeTarifSandi;
+use App\Models\RiwayatDanaTabungan;
 use App\Models\SandiSampah;
 use App\Models\SetoranSampah;
 use App\Models\User;
@@ -15,9 +20,6 @@ use Illuminate\Support\Facades\Hash;
 
 class DatabaseSeeder extends Seeder
 {
-    /**
-     * Seed the application's database.
-     */
     public function run(): void
     {
         $defaultPassword = Hash::make('demobss');
@@ -82,6 +84,7 @@ class DatabaseSeeder extends Seeder
             [
                 'no_rekening' => 'BSS-2025-0182',
                 'nim_nip_identitas' => '09010625001',
+                'kategori' => 'Mahasiswa',
                 'no_hp' => '081234567890',
                 'alamat' => 'Kampus UINSA Jl. A. Yani No. 117 Surabaya',
                 'tanggal_bergabung' => '2025-01-10',
@@ -114,6 +117,7 @@ class DatabaseSeeder extends Seeder
             [
                 'no_rekening' => 'BSS-2024-0141',
                 'nim_nip_identitas' => '09010624002',
+                'kategori' => 'Mahasiswa',
                 'no_hp' => '081234567891',
                 'alamat' => 'Surabaya',
                 'tanggal_bergabung' => '2024-08-15',
@@ -151,7 +155,7 @@ class DatabaseSeeder extends Seeder
             );
         }
 
-        // 7. Periode Pengepulan
+        // 7. Periode Pengepulan Berjalan (konsisten dengan setoran tercatat)
         $periodeBerjalan = PeriodePengepulan::firstOrCreate(
             ['kode_periode' => 'PG-2025-06-II'],
             [
@@ -164,7 +168,6 @@ class DatabaseSeeder extends Seeder
             ]
         );
 
-        // Periode Tarif Sandi
         $sandiKardus = SandiSampah::where('kode', 'A01')->first();
         if ($sandiKardus) {
             PeriodeTarifSandi::firstOrCreate(
@@ -176,13 +179,115 @@ class DatabaseSeeder extends Seeder
                     'harga_fix_per_kg' => null,
                 ]
             );
+
+            SetoranSampah::firstOrCreate(
+                ['kode_nota' => 'ST-250601001'],
+                [
+                    'nasabah_id' => $nasabah1->id,
+                    'petugas_id' => $petugas->id,
+                    'sandi_id' => $sandiKardus->id,
+                    'periode_id' => $periodeBerjalan->id,
+                    'tanggal_setor' => now()->subDays(2),
+                    'berat_kg' => 22.800,
+                    'harga_acuan_snapshot' => 1000.00,
+                    'estimasi_nilai' => 22800.00,
+                    'status' => 'Tercatat',
+                    'created_at' => now()->subDays(2),
+                ]
+            );
+
+            SetoranSampah::firstOrCreate(
+                ['kode_nota' => 'ST-250601002'],
+                [
+                    'nasabah_id' => $nasabah2->id,
+                    'petugas_id' => $petugas->id,
+                    'sandi_id' => $sandiKardus->id,
+                    'periode_id' => $periodeBerjalan->id,
+                    'tanggal_setor' => now()->subDay(),
+                    'berat_kg' => 20.000,
+                    'harga_acuan_snapshot' => 1000.00,
+                    'estimasi_nilai' => 20000.00,
+                    'status' => 'Tercatat',
+                    'created_at' => now()->subDay(),
+                ]
+            );
         }
 
-        // 8. Kas BSS Awal
+        // 8. Pengajuan Pencairan tertahan agar saldo_tertahan_pencairan konsisten
+        PengajuanPencairan::firstOrCreate(
+            ['kode_pengajuan' => 'PC-0001'],
+            [
+                'nasabah_id' => $nasabah1->id,
+                'nominal' => 25000.00,
+                'metode' => 'Tunai di loket',
+                'status' => 'Diajukan',
+                'created_at' => now()->subDay(),
+            ]
+        );
+
+        PengajuanPencairan::firstOrCreate(
+            ['kode_pengajuan' => 'PC-0002'],
+            [
+                'nasabah_id' => $nasabah2->id,
+                'nominal' => 75000.00,
+                'metode' => 'Tunai di loket',
+                'status' => 'Disetujui',
+                'kode_verifikasi' => '824193',
+                'diproses_oleh' => $bendahara->id,
+                'disetujui_at' => now()->subHours(6),
+                'created_at' => now()->subDays(2),
+            ]
+        );
+
+        // 9. Pendaftaran Menunggu Verifikasi (untuk uji UC-01 Bendahara)
+        PendaftaranNasabah::firstOrCreate(
+            ['email' => 'rizka.amalia@uinsa.ac.id'],
+            [
+                'nama_lengkap' => 'Rizka Amalia',
+                'no_hp' => '081298765432',
+                'nim_nip_identitas' => '09020625012',
+                'kategori' => 'Mahasiswa',
+                'alamat' => 'Wonocolo, Surabaya',
+                'password_hash' => $defaultPassword,
+                'metode_pembayaran' => 'Transfer',
+                'status_pendaftaran' => 'Menunggu Verifikasi',
+                'created_at' => now()->subHours(12),
+            ]
+        );
+
+        // 10. Dana Tabungan Nasabah & Riwayat Awal
+        DanaTabunganNasabah::sinkronkanTotal();
+
+        if (RiwayatDanaTabungan::count() === 0) {
+            RiwayatDanaTabungan::create([
+                'nasabah_id' => $nasabah1->id,
+                'jenis' => 'Kredit',
+                'nominal' => 125000.00,
+                'saldo_sebelum' => 0,
+                'saldo_sesudah' => 125000.00,
+                'keterangan' => 'Saldo Fix hasil periode sebelumnya',
+                'referensi_tipe' => 'SEED',
+                'dibuat_oleh' => $ketua->id,
+                'created_at' => now()->subDays(10),
+            ]);
+            RiwayatDanaTabungan::create([
+                'nasabah_id' => $nasabah2->id,
+                'jenis' => 'Kredit',
+                'nominal' => 210500.00,
+                'saldo_sebelum' => 0,
+                'saldo_sesudah' => 210500.00,
+                'keterangan' => 'Saldo Fix hasil periode sebelumnya',
+                'referensi_tipe' => 'SEED',
+                'dibuat_oleh' => $ketua->id,
+                'created_at' => now()->subDays(10),
+            ]);
+        }
+
+        // 11. Kas BSS Awal (terpisah dari Dana Tabungan Nasabah)
         KasBss::firstOrCreate(
             ['keterangan' => 'Saldo awal Kas BSS'],
             [
-                'tanggal_transaksi' => now()->toDateString(),
+                'tanggal_transaksi' => now()->subDays(10)->toDateString(),
                 'jenis_arus' => 'Pemasukan',
                 'kategori_kas' => 'Saldo Awal',
                 'nominal' => 3385000.00,
@@ -193,5 +298,9 @@ class DatabaseSeeder extends Seeder
                 'dicatat_oleh' => $bendahara->id,
             ]
         );
+
+        if (AuditLog::count() === 0) {
+            AuditLog::catat($admin, 'Inisialisasi data awal sistem', 'users', $admin->id);
+        }
     }
 }

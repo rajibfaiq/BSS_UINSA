@@ -25,6 +25,7 @@ class SetoranSampah extends Model
         'status',
         'alasan_void',
         'void_at',
+        'void_oleh',
         'created_at',
     ];
 
@@ -59,10 +60,30 @@ class SetoranSampah extends Model
         return $this->belongsTo(PeriodePengepulan::class, 'periode_id');
     }
 
+    public function voidOleh()
+    {
+        return $this->belongsTo(User::class, 'void_oleh');
+    }
+
+    public function scopeAktif($query)
+    {
+        return $query->where('status', '!=', 'Void');
+    }
+
+    public function bisaDiVoid(): bool
+    {
+        return $this->status === 'Tercatat';
+    }
+
     public static function generateKodeNota(): string
     {
         $prefix = 'ST-' . date('ymd');
-        $count = static::where('kode_nota', 'like', $prefix . '%')->count();
-        return $prefix . str_pad($count + 1, 3, '0', STR_PAD_LEFT);
+        $seq = static::where('kode_nota', 'like', $prefix . '%')->count() + 1;
+        do {
+            $kode = $prefix . str_pad((string) $seq, 3, '0', STR_PAD_LEFT);
+            $seq++;
+        } while (static::where('kode_nota', $kode)->exists());
+
+        return $kode;
     }
 }
