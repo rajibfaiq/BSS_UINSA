@@ -82,10 +82,14 @@ Route::middleware('auth')->group(function () {
         Route::post('/impor-keanggotaan/konfirmasi', [ImporController::class, 'confirm']);
     });
 
-    // Periode Pengepulan & Laporan Keuangan (Ketua & Bendahara)
-    Route::middleware('role:ketua,bendahara')->group(function () {
+    // Periode Pengepulan (Ketua BSS saja - PER-03, PER-04)
+    Route::middleware('role:ketua')->group(function () {
         Route::post('/periode/{id}/tarif', [PeriodeController::class, 'updateTarif']);
         Route::post('/periode/{id}/finalisasi', [PeriodeController::class, 'finalisasi']);
+    });
+
+    // Laporan Keuangan (Ketua & Bendahara)
+    Route::middleware('role:ketua,bendahara')->group(function () {
         Route::get('/laporan', [LaporanController::class, 'index']);
         Route::get('/laporan/ekspor', [LaporanController::class, 'export']);
     });

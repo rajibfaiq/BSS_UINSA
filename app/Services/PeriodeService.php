@@ -122,6 +122,10 @@ class PeriodeService
 
     public function updateTarifMargin(int $periodeId, int $sandiId, string $marginPerKg, User $ketua): PeriodeTarifSandi
     {
+        if ($ketua->role !== 'ketua') {
+            throw new DomainException('Hanya Ketua BSS yang berwenang mengisi tarif margin.', 'FORBIDDEN_ROLE', 403);
+        }
+
         return DB::transaction(function () use ($periodeId, $sandiId, $marginPerKg, $ketua) {
             $periode = PeriodePengepulan::lockForUpdate()->findOrFail($periodeId);
 
@@ -176,6 +180,10 @@ class PeriodeService
 
     public function finalize(int $periodeId, User $ketua, ?callable $beforeCommitHook = null): PeriodePengepulan
     {
+        if ($ketua->role !== 'ketua') {
+            throw new DomainException('Hanya Ketua BSS yang berwenang memfinalisasi periode.', 'FORBIDDEN_ROLE', 403);
+        }
+
         return DB::transaction(function () use ($periodeId, $ketua, $beforeCommitHook) {
             $periode = PeriodePengepulan::lockForUpdate()->findOrFail($periodeId);
 
