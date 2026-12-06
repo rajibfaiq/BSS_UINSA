@@ -27,6 +27,19 @@ class PencairanService
             $nasabah = Nasabah::where('user_id', $nasabahUser->id)->firstOrFail();
             $buku = BukuTabungan::where('nasabah_id', $nasabah->id)->lockForUpdate()->firstOrFail();
 
+            $hasActive = PengajuanPencairan::where('nasabah_id', $nasabah->id)
+                ->whereIn('status', ['Diajukan', 'Disetujui'])
+                ->lockForUpdate()
+                ->exists();
+
+            if ($hasActive) {
+                throw new DomainException(
+                    'Anda masih memiliki pengajuan pencairan aktif (Diajukan atau Disetujui).',
+                    'ACTIVE_PENCAIRAN_EXISTS',
+                    422
+                );
+            }
+
             if (Money::compare($nominalStr, (string) $buku->saldo_tersedia) > 0) {
                 throw new DomainException(
                     'Nominal pengajuan melebihi saldo tersedia.',
