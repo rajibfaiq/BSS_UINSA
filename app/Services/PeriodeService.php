@@ -143,9 +143,16 @@ class PeriodeService
                 throw new DomainException('Tarif margin tidak boleh negatif.', 'INVALID_MARGIN', 422);
             }
 
-            if (Money::compare($marginFormatted, (string) $tarif->harga_acuan_periode) > 0) {
+            $minSnapshot = SetoranSampah::where('periode_id', $periode->id)
+                ->where('sandi_id', $sandiId)
+                ->where('status', '!=', 'Void')
+                ->min('harga_acuan_snapshot');
+
+            $batasAtas = $minSnapshot !== null ? (string) $minSnapshot : (string) $tarif->harga_acuan_periode;
+
+            if (Money::compare($marginFormatted, $batasAtas) > 0) {
                 throw new DomainException(
-                    'Tarif margin tidak boleh melebihi harga acuan periode.',
+                    'Tarif margin tidak boleh melebihi harga snapshot terendah sandi pada periode ini.',
                     'MARGIN_EXCEEDS_ACUAN',
                     422
                 );
@@ -196,19 +203,23 @@ class PeriodeService
                 }
 
                 $margin = (string) $tarif->tarif_margin_per_kg;
-                $acuan = (string) $tarif->harga_acuan_periode;
+                $minSnapshot = SetoranSampah::where('periode_id', $periode->id)
+                    ->where('sandi_id', $tarif->sandi_id)
+                    ->where('status', '!=', 'Void')
+                    ->min('harga_acuan_snapshot');
+                $batasAtas = $minSnapshot !== null ? (string) $minSnapshot : (string) $tarif->harga_acuan_periode;
 
-                if (Money::compare($margin, '0') < 0 || Money::compare($margin, $acuan) > 0) {
+                if (Money::compare($margin, '0') < 0 || Money::compare($margin, $batasAtas) > 0) {
                     throw new DomainException(
-                        'Terdapat tarif margin tidak valid (negatif atau melebihi harga acuan).',
+                        'Terdapat tarif margin tidak valid (negatif atau melebihi harga snapshot terendah).',
                         'INVALID_MARGIN',
                         422
                     );
                 }
 
-                // 2. Hitung harga_fix_per_kg
+                // 2. Hitung ringkasan harga_fix_per_kg berbasis batas snapshot terendah
                 $tarif->update([
-                    'harga_fix_per_kg' => Money::sub($acuan, $margin, 2),
+                    'harga_fix_per_kg' => Money::sub($batasAtas, $margin, 2),
                 ]);
             }
 
