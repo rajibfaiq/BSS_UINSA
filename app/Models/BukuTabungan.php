@@ -40,7 +40,7 @@ class BukuTabungan extends Model
      */
     public function hitungUlangSaldo(): void
     {
-        $this->saldo_tersedia = max(0, (float) $this->saldo_fix_total - (float) $this->saldo_tertahan_pencairan);
+        $this->saldo_tersedia = (float) $this->saldo_fix_total - (float) $this->saldo_tertahan_pencairan;
         $this->updated_at = now();
         $this->save();
     }

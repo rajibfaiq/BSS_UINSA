@@ -138,9 +138,6 @@ class PencairanService
             $buku = BukuTabungan::where('nasabah_id', $pengajuan->nasabah_id)->lockForUpdate()->firstOrFail();
 
             $newTertahan = Money::sub((string) $buku->saldo_tertahan_pencairan, (string) $pengajuan->nominal, 2);
-            if (Money::compare($newTertahan, '0') < 0) {
-                $newTertahan = '0.00';
-            }
             $newTersedia = Money::sub((string) $buku->saldo_fix_total, $newTertahan, 2);
 
             $buku->update([
@@ -233,9 +230,6 @@ class PencairanService
 
             $newFixTotal = Money::sub((string) $buku->saldo_fix_total, $nominal, 2);
             $newTertahan = Money::sub((string) $buku->saldo_tertahan_pencairan, $nominal, 2);
-            if (Money::compare($newTertahan, '0') < 0) {
-                $newTertahan = '0.00';
-            }
             $newTersedia = Money::sub($newFixTotal, $newTertahan, 2);
 
             $buku->update([
