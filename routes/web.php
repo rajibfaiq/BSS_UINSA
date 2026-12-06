@@ -82,7 +82,7 @@ Route::middleware('auth')->group(function () {
         Route::post('/impor-keanggotaan/konfirmasi', [ImporController::class, 'confirm']);
     });
 
-    // Periode Pengepulan (Ketua BSS saja - PER-03, PER-04)
+    // Tarif Margin & Finalisasi Periode (Khusus Ketua BSS - PER-03, PER-04)
     Route::middleware('role:ketua')->group(function () {
         Route::post('/periode/{id}/tarif', [PeriodeController::class, 'updateTarif']);
         Route::post('/periode/{id}/finalisasi', [PeriodeController::class, 'finalisasi']);

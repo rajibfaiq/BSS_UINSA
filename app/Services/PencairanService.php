@@ -34,7 +34,7 @@ class PencairanService
 
             if ($hasActive) {
                 throw new DomainException(
-                    'Anda masih memiliki pengajuan pencairan aktif (Diajukan atau Disetujui).',
+                    'Anda masih memiliki pengajuan pencairan aktif yang sedang diproses.',
                     'ACTIVE_PENCAIRAN_EXISTS',
                     422
                 );
@@ -169,22 +169,10 @@ class PencairanService
         });
     }
 
-    /**
-     * Cek apakah kode verifikasi pencairan sudah melewati masa berlaku (K-4: 7 hari).
-     */
-    public function isKodeExpired(PengajuanPencairan $pengajuan): bool
-    {
-        if ($pengajuan->status !== 'Disetujui' || $pengajuan->disetujui_at === null) {
-            return false;
-        }
-
-        $ttlDays = (int) config('bss.pencairan_code_ttl_days', 7);
-
-        return now()->greaterThan($pengajuan->disetujui_at->copy()->addDays($ttlDays));
-    }
+    public const CODE_TTL_DAYS = 7;
 
     /**
-     * Lookup kode serah terima (BR-09, CAI-03): kode salah, tidak Disetujui, atau kedaluwarsa TIDAK boleh membocorkan data nasabah.
+     * Lookup kode serah terima (BR-09, K-4): kode salah/tidak Disetujui/kedaluwarsa TIDAK boleh membocorkan data nasabah.
      */
     public function lookupByKode(string $kode): PengajuanPencairan
     {
@@ -194,8 +182,12 @@ class PencairanService
             ->first();
 
         if (! $pengajuan || $this->isKodeExpired($pengajuan)) {
+            if ($pengajuan && $this->isKodeExpired($pengajuan)) {
+                $this->expireSingle($pengajuan->id);
+            }
+
             throw new DomainException(
-                'Kode verifikasi tidak valid, sudah kedaluwarsa, atau tidak tersedia untuk serah terima.',
+                'Kode verifikasi tidak valid atau tidak tersedia untuk serah terima.',
                 'INVALID_VERIFICATION_CODE',
                 404
             );
@@ -218,8 +210,10 @@ class PencairanService
             }
 
             if ($this->isKodeExpired($pengajuan)) {
+                $this->expireLocked($pengajuan);
+
                 throw new DomainException(
-                    'Kode verifikasi sudah kedaluwarsa (melebihi batas 7 hari).',
+                    'Kode verifikasi telah kedaluwarsa (melebihi 7 hari).',
                     'VERIFICATION_CODE_EXPIRED',
                     422
                 );
@@ -282,56 +276,6 @@ class PencairanService
         });
     }
 
-    /**
-     * Ubah pengajuan Disetujui yang melewati batas masa berlaku kode menjadi Kedaluwarsa dan lepas Saldo Tertahan (CAI-05, K-4).
-     */
-    public function expireOverdue(?int $actorUserId = null): int
-    {
-        $ttlDays = (int) config('bss.pencairan_code_ttl_days', 7);
-        $cutoff = now()->subDays($ttlDays);
-
-        return DB::transaction(function () use ($cutoff, $actorUserId) {
-            $overdueList = PengajuanPencairan::where('status', 'Disetujui')
-                ->whereNotNull('disetujui_at')
-                ->where('disetujui_at', '<', $cutoff)
-                ->lockForUpdate()
-                ->get();
-
-            $count = 0;
-            foreach ($overdueList as $pengajuan) {
-                $buku = BukuTabungan::where('nasabah_id', $pengajuan->nasabah_id)->lockForUpdate()->firstOrFail();
-
-                $newTertahan = Money::sub((string) $buku->saldo_tertahan_pencairan, (string) $pengajuan->nominal, 2);
-                $newTersedia = Money::sub((string) $buku->saldo_fix_total, $newTertahan, 2);
-
-                $buku->update([
-                    'saldo_tertahan_pencairan' => $newTertahan,
-                    'saldo_tersedia' => $newTersedia,
-                    'updated_at' => now(),
-                ]);
-
-                $sebelum = $pengajuan->only(['status', 'kode_verifikasi']);
-                $pengajuan->update([
-                    'status' => 'Kedaluwarsa',
-                    'kode_verifikasi' => null,
-                ]);
-
-                AuditLogger::log(
-                    $actorUserId,
-                    'Pencairan Kedaluwarsa Otomatis',
-                    'pengajuan_pencairan',
-                    $pengajuan->id,
-                    $sebelum,
-                    ['status' => 'Kedaluwarsa', 'kode_verifikasi' => null]
-                );
-
-                $count++;
-            }
-
-            return $count;
-        });
-    }
-
     public function listAll(?string $status = null, ?string $q = null, int $perPage = 25)
     {
         $query = PengajuanPencairan::with(['nasabah.user'])
@@ -363,5 +307,74 @@ class PencairanService
             ->orderByDesc('created_at')
             ->orderByDesc('id')
             ->paginate($perPage);
+    }
+
+    public function expireOverdue(): int
+    {
+        $cutoff = now()->subDays(self::CODE_TTL_DAYS);
+        $ids = PengajuanPencairan::where('status', 'Disetujui')
+            ->whereNotNull('disetujui_at')
+            ->where('disetujui_at', '<', $cutoff)
+            ->pluck('id');
+
+        $count = 0;
+        foreach ($ids as $id) {
+            if ($this->expireSingle((int) $id)) {
+                $count++;
+            }
+        }
+
+        return $count;
+    }
+
+    private function isKodeExpired(PengajuanPencairan $pengajuan): bool
+    {
+        if (! $pengajuan->disetujui_at) {
+            return false;
+        }
+
+        return $pengajuan->disetujui_at->copy()->addDays(self::CODE_TTL_DAYS)->isPast();
+    }
+
+    private function expireSingle(int $id): bool
+    {
+        return DB::transaction(function () use ($id) {
+            $pengajuan = PengajuanPencairan::lockForUpdate()->find($id);
+            if (! $pengajuan || $pengajuan->status !== 'Disetujui' || ! $this->isKodeExpired($pengajuan)) {
+                return false;
+            }
+
+            $this->expireLocked($pengajuan);
+
+            return true;
+        });
+    }
+
+    private function expireLocked(PengajuanPencairan $pengajuan): void
+    {
+        $buku = BukuTabungan::where('nasabah_id', $pengajuan->nasabah_id)->lockForUpdate()->firstOrFail();
+        $newTertahan = Money::sub((string) $buku->saldo_tertahan_pencairan, (string) $pengajuan->nominal, 2);
+        $newTersedia = Money::sub((string) $buku->saldo_fix_total, $newTertahan, 2);
+
+        $buku->update([
+            'saldo_tertahan_pencairan' => $newTertahan,
+            'saldo_tersedia' => $newTersedia,
+            'updated_at' => now(),
+        ]);
+
+        $sebelum = $pengajuan->only(['status']);
+        $pengajuan->update([
+            'status' => 'Kedaluwarsa',
+        ]);
+
+        AuditLogger::log(
+            null,
+            'Kedaluwarsa Pengajuan Pencairan',
+            'pengajuan_pencairan',
+            $pengajuan->id,
+            $sebelum,
+            ['status' => 'Kedaluwarsa'],
+            'Kode verifikasi melewati batas 7 hari.'
+        );
     }
 }

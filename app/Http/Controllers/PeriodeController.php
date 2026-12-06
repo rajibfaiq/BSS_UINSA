@@ -51,7 +51,7 @@ class PeriodeController extends Controller
                 $periode->fresh()->only(['total_nilai_kotor', 'status'])
             );
 
-            return back()->with('success', 'Data nota penjualan periode berhasil disimpan.');
+            return back()->with('success', 'Data nota penjualan periode berhasil disimpan dan diajukan ke Ketua BSS.');
         } catch (ModelNotFoundException $e) {
             return back()->with('error', 'Periode pengepulan tidak ditemukan.');
         } catch (Throwable $e) {

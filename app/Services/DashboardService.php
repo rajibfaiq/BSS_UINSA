@@ -180,6 +180,7 @@ class DashboardService
                 'Verifikasi '.$reg->nama_lengkap,
                 'Pendaftaran nasabah · '.$reg->metode_pembayaran,
                 'Menunggu',
+                '/portal/bendahara/pendaftaran',
             ];
         }
         foreach (PengajuanPencairan::with('nasabah.user')->whereIn('status', ['Diajukan', 'Disetujui'])->orderByDesc('id')->limit(2)->get() as $pc) {
@@ -187,6 +188,7 @@ class DashboardService
                 'Pencairan '.($pc->no_pengajuan ?? ('PC-'.$pc->id)),
                 ($pc->nasabah?->user?->nama_lengkap ?? '-').' · '.$this->rp($pc->nominal),
                 $pc->status,
+                '/portal/bendahara/pencairan',
             ];
         }
 
