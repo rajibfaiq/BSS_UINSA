@@ -11,6 +11,8 @@ return [
 
     'otp_ttl_minutes' => (int) env('OTP_TTL_MINUTES', 10),
 
+    'pencairan_code_ttl_days' => (int) env('BSS_PENCAIRAN_CODE_TTL_DAYS', 7),
+
     'roles' => [
         'nasabah',
         'petugas_piket',

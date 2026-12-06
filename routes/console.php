@@ -9,3 +9,4 @@ Artisan::command('inspire', function () {
 })->purpose('Display an inspiring quote');
 
 Schedule::command('bss:backup')->dailyAt('02:00');
+Schedule::command('bss:expire-pencairan')->dailyAt('00:05');
