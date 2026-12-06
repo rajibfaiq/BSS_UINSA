@@ -36,26 +36,30 @@ class LaporanService
         $totalHakNasabah = '0.00';
         $totalMarginBss = '0.00';
 
-        foreach ($groupedBySandi as $rows) {
+        $setoransFinal = $periodeIds->isEmpty()
+            ? collect()
+            : SetoranSampah::with('sandi')
+                ->whereIn('periode_id', $periodeIds)
+                ->where('status', 'Terkunci')
+                ->get()
+                ->groupBy('sandi_id');
+
+        foreach ($groupedBySandi as $sandiId => $rows) {
             $first = $rows->first();
             $sandi = $first->sandi;
 
             $beratSandi = '0.000';
             $kotorSandi = '0.00';
             $hakSandi = '0.00';
-            $marginSandi = '0.00';
 
-            foreach ($rows as $r) {
-                $b = (string) $r->total_berat_sandi_kg;
-                $acuan = (string) $r->harga_acuan_periode;
-                $fix = (string) ($r->harga_fix_per_kg ?? '0.00');
-                $margin = (string) ($r->tarif_margin_per_kg ?? '0.00');
-
+            foreach ($setoransFinal->get($sandiId, collect()) as $s) {
+                $b = (string) $s->berat_kg;
                 $beratSandi = Money::add($beratSandi, $b, 3);
-                $kotorSandi = Money::add($kotorSandi, Money::mul($b, $acuan, 2), 2);
-                $hakSandi = Money::add($hakSandi, Money::mul($b, $fix, 2), 2);
-                $marginSandi = Money::add($marginSandi, Money::mul($b, $margin, 2), 2);
+                $kotorSandi = Money::add($kotorSandi, Money::mul($b, (string) $s->harga_acuan_snapshot, 2), 2);
+                $hakSandi = Money::add($hakSandi, (string) ($s->nilai_fix ?? '0.00'), 2);
             }
+
+            $marginSandi = Money::sub($kotorSandi, $hakSandi, 2);
 
             $items[] = [
                 'kode' => $sandi?->kode,
@@ -122,7 +126,7 @@ class LaporanService
         ];
     }
 
-    public function saldoTabungan(?int $periodeId = null): array
+    public function saldoTabungan(?int $periodeId = null, ?int $nasabahId = null): array
     {
         $setoranQuery = SetoranSampah::with(['nasabah.user', 'sandi', 'periode'])
             ->where('status', 'Terkunci')
@@ -131,11 +135,18 @@ class LaporanService
         if ($periodeId !== null) {
             $setoranQuery->where('periode_id', $periodeId);
         }
+        if ($nasabahId !== null) {
+            $setoranQuery->where('nasabah_id', $nasabahId);
+        }
 
         $setorans = $setoranQuery->get();
 
+        $pencairanQuery = PengajuanPencairan::with('nasabah.user')->where('status', 'Selesai');
+        if ($nasabahId !== null) {
+            $pencairanQuery->where('nasabah_id', $nasabahId);
+        }
         $pencairans = $periodeId === null
-            ? PengajuanPencairan::with('nasabah.user')->where('status', 'Selesai')->get()
+            ? $pencairanQuery->get()
             : collect();
 
         $entries = collect();
@@ -148,6 +159,7 @@ class LaporanService
             $entries->push([
                 'sort_at' => $s->periode?->tanggal_final ?? $s->tanggal_setor,
                 'sort_order' => 1,
+                'nasabah_id' => $s->nasabah_id,
                 'nama_nasabah' => $s->nasabah?->user?->nama_lengkap ?? '-',
                 'tanggal_transaksi' => ($s->periode?->tanggal_final ?? $s->tanggal_setor)?->toDateString(),
                 'keterangan' => "{$kode} / {$beratFormatted} × {$hargaFormatted}",
@@ -160,6 +172,7 @@ class LaporanService
             $entries->push([
                 'sort_at' => $p->selesai_at ?? $p->created_at,
                 'sort_order' => 2,
+                'nasabah_id' => $p->nasabah_id,
                 'nama_nasabah' => $p->nasabah?->user?->nama_lengkap ?? '-',
                 'tanggal_transaksi' => ($p->selesai_at ?? $p->created_at)?->toDateString(),
                 'keterangan' => 'Pencairan ('.($p->no_pengajuan ?? 'PC-'.$p->id).')',
@@ -173,14 +186,18 @@ class LaporanService
             ['sort_order', 'asc'],
         ])->values();
 
-        $running = '0.00';
+        $runningByNasabah = [];
         $rows = [];
         foreach ($sorted as $idx => $row) {
+            $nid = (int) $row['nasabah_id'];
+            $running = $runningByNasabah[$nid] ?? '0.00';
             $running = Money::add($running, $row['kredit'], 2);
             $running = Money::sub($running, $row['debet'], 2);
+            $runningByNasabah[$nid] = $running;
 
             $rows[] = [
                 'no' => $idx + 1,
+                'nasabah_id' => $nid,
                 'nama_nasabah' => $row['nama_nasabah'],
                 'tanggal_transaksi' => $row['tanggal_transaksi'],
                 'keterangan' => $row['keterangan'],
