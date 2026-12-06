@@ -226,15 +226,16 @@ class PeriodeService
             try {
                 foreach ($setorans as $setoran) {
                     $tarif = $tarifs->get($setoran->sandi_id);
-                    $hargaFix = (string) $tarif->harga_fix_per_kg;
-                    $hargaAcuanPeriode = (string) $tarif->harga_acuan_periode;
+                    $hargaSnapshot = (string) $setoran->harga_acuan_snapshot;
+                    $marginPerKg = (string) $tarif->tarif_margin_per_kg;
+                    $hargaFixSetoran = Money::sub($hargaSnapshot, $marginPerKg, 2);
                     $berat = (string) $setoran->berat_kg;
 
-                    $nilaiKotorItem = Money::mul($berat, $hargaAcuanPeriode, 2);
-                    $nilaiFixItem = Money::mul($berat, $hargaFix, 2);
+                    $nilaiKotorItem = Money::mul($berat, $hargaSnapshot, 2);
+                    $nilaiFixItem = Money::mul($berat, $hargaFixSetoran, 2);
 
                     $setoran->update([
-                        'harga_fix_snapshot' => $hargaFix,
+                        'harga_fix_snapshot' => $hargaFixSetoran,
                         'nilai_fix' => $nilaiFixItem,
                     ]);
 
