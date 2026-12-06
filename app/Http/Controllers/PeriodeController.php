@@ -40,7 +40,6 @@ class PeriodeController extends Controller
             $before = $periode->only(['total_nilai_kotor', 'status']);
             $periode->update([
                 'total_nilai_kotor' => $data['total_nilai_kotor'],
-                'status' => 'Diajukan',
             ]);
 
             AuditLogger::log(
@@ -52,7 +51,7 @@ class PeriodeController extends Controller
                 $periode->fresh()->only(['total_nilai_kotor', 'status'])
             );
 
-            return back()->with('success', 'Data nota penjualan periode berhasil disimpan dan diajukan ke Ketua BSS.');
+            return back()->with('success', 'Data nota penjualan periode berhasil disimpan.');
         } catch (ModelNotFoundException $e) {
             return back()->with('error', 'Periode pengepulan tidak ditemukan.');
         } catch (Throwable $e) {
