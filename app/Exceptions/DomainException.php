@@ -2,9 +2,7 @@
 
 namespace App\Exceptions;
 
-use RuntimeException;
-
-class DomainException extends RuntimeException
+class DomainException extends \DomainException
 {
     public function __construct(
         string $message,

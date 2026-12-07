@@ -122,6 +122,10 @@ class PeriodeService
 
     public function updateTarifMargin(int $periodeId, int $sandiId, string $marginPerKg, User $ketua): PeriodeTarifSandi
     {
+        if ($ketua->role !== 'ketua') {
+            throw new DomainException('Hanya Ketua BSS yang berwenang mengatur tarif margin.', 'FORBIDDEN_ROLE', 403);
+        }
+
         return DB::transaction(function () use ($periodeId, $sandiId, $marginPerKg, $ketua) {
             $periode = PeriodePengepulan::lockForUpdate()->findOrFail($periodeId);
 
@@ -143,9 +147,10 @@ class PeriodeService
                 throw new DomainException('Tarif margin tidak boleh negatif.', 'INVALID_MARGIN', 422);
             }
 
-            if (Money::compare($marginFormatted, (string) $tarif->harga_acuan_periode) > 0) {
+            $minSnapshot = $this->minSnapshotForSandi($periode->id, $sandiId, (string) $tarif->harga_acuan_periode);
+            if (Money::compare($marginFormatted, $minSnapshot) > 0) {
                 throw new DomainException(
-                    'Tarif margin tidak boleh melebihi harga acuan periode.',
+                    'Tarif margin tidak boleh melebihi harga snapshot terendah sandi pada periode ini.',
                     'MARGIN_EXCEEDS_ACUAN',
                     422
                 );
@@ -169,6 +174,10 @@ class PeriodeService
 
     public function finalize(int $periodeId, User $ketua, ?callable $beforeCommitHook = null): PeriodePengepulan
     {
+        if ($ketua->role !== 'ketua') {
+            throw new DomainException('Hanya Ketua BSS yang berwenang memfinalisasi periode.', 'FORBIDDEN_ROLE', 403);
+        }
+
         return DB::transaction(function () use ($periodeId, $ketua, $beforeCommitHook) {
             $periode = PeriodePengepulan::lockForUpdate()->findOrFail($periodeId);
 
@@ -185,7 +194,7 @@ class PeriodeService
                 throw new DomainException('Periode tidak memiliki daftar tarif sandi.', 'EMPTY_TARIF', 422);
             }
 
-            // 1. Validasi seluruh tarif margin
+            // 1. Validasi seluruh tarif margin terhadap harga snapshot terendah sandi (PER-03, K-1)
             foreach ($tarifs as $tarif) {
                 if ($tarif->tarif_margin_per_kg === null) {
                     throw new DomainException(
@@ -197,16 +206,17 @@ class PeriodeService
 
                 $margin = (string) $tarif->tarif_margin_per_kg;
                 $acuan = (string) $tarif->harga_acuan_periode;
+                $minSnapshot = $this->minSnapshotForSandi($periode->id, (int) $tarif->sandi_id, $acuan);
 
-                if (Money::compare($margin, '0') < 0 || Money::compare($margin, $acuan) > 0) {
+                if (Money::compare($margin, '0') < 0 || Money::compare($margin, $minSnapshot) > 0) {
                     throw new DomainException(
-                        'Terdapat tarif margin tidak valid (negatif atau melebihi harga acuan).',
+                        'Terdapat tarif margin tidak valid (negatif atau melebihi harga snapshot terendah).',
                         'INVALID_MARGIN',
                         422
                     );
                 }
 
-                // 2. Hitung harga_fix_per_kg
+                // 2. Simpan ringkasan harga_fix_per_kg pada periode_tarif_sandi
                 $tarif->update([
                     'harga_fix_per_kg' => Money::sub($acuan, $margin, 2),
                 ]);
@@ -221,20 +231,21 @@ class PeriodeService
             $totalHakNasabah = '0.00';
             $hakPerNasabah = [];
 
-            // 3. Isi harga_fix_snapshot & nilai_fix pada setoran Terkunci
+            // 3. Isi harga_fix_snapshot & nilai_fix per setoran dari harga_acuan_snapshot masing-masing (K-1, K-5)
             DB::statement('SET @bss_finalizing_periode = 1');
             try {
                 foreach ($setorans as $setoran) {
                     $tarif = $tarifs->get($setoran->sandi_id);
-                    $hargaFix = (string) $tarif->harga_fix_per_kg;
-                    $hargaAcuanPeriode = (string) $tarif->harga_acuan_periode;
+                    $marginPerKg = (string) $tarif->tarif_margin_per_kg;
+                    $hargaSnapshot = Money::roundRupiah((string) $setoran->harga_acuan_snapshot);
+                    $hargaFixSetoran = Money::sub($hargaSnapshot, $marginPerKg, 2);
                     $berat = (string) $setoran->berat_kg;
 
-                    $nilaiKotorItem = Money::mul($berat, $hargaAcuanPeriode, 2);
-                    $nilaiFixItem = Money::mul($berat, $hargaFix, 2);
+                    $nilaiKotorItem = Money::mul($berat, $hargaSnapshot, 2);
+                    $nilaiFixItem = Money::mul($berat, $hargaFixSetoran, 2);
 
                     $setoran->update([
-                        'harga_fix_snapshot' => $hargaFix,
+                        'harga_fix_snapshot' => $hargaFixSetoran,
                         'nilai_fix' => $nilaiFixItem,
                     ]);
 
@@ -340,5 +351,15 @@ class PeriodeService
 
             return $periode->fresh(['tarifSandis.sandi']);
         });
+    }
+
+    private function minSnapshotForSandi(int $periodeId, int $sandiId, string $fallback): string
+    {
+        $min = SetoranSampah::where('periode_id', $periodeId)
+            ->where('sandi_id', $sandiId)
+            ->where('status', '!=', 'Void')
+            ->min('harga_acuan_snapshot');
+
+        return Money::roundRupiah((string) ($min ?? $fallback));
     }
 }

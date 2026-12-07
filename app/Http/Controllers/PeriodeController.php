@@ -40,7 +40,6 @@ class PeriodeController extends Controller
             $before = $periode->only(['total_nilai_kotor', 'status']);
             $periode->update([
                 'total_nilai_kotor' => $data['total_nilai_kotor'],
-                'status' => 'Diajukan',
             ]);
 
             AuditLogger::log(

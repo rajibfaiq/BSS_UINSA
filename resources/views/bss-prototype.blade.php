@@ -615,7 +615,7 @@
                             </div>
                             <div class="mt-5 divide-y divide-[#edf0eb]">
                                 @foreach ($dl['activity'] as $activity)
-                                    <a class="flex items-center justify-between gap-4 py-4 first:pt-0 last:pb-0" href="{{ $role['menu'][1][1] }}">
+                                    <a class="flex items-center justify-between gap-4 py-4 first:pt-0 last:pb-0 hover:bg-[#fafcf9] rounded-xl px-2 -mx-2 transition" href="{{ $activity[3] ?? $role['menu'][1][1] }}">
                                         <span><strong class="block text-sm">{{ $activity[0] }}</strong><span class="mt-1 block text-xs text-[#738078]">{{ $activity[1] }}</span></span>
                                         <span class="shrink-0 rounded-full bg-[#edf6ee] px-3 py-1 text-xs font-semibold text-[#28704f]">{{ $activity[2] }}</span>
                                     </a>
@@ -761,7 +761,7 @@
                                                             <form method="POST" action="{{ url('/pencairan/' . $item->id . '/tolak') }}" class="mt-2 flex items-center gap-2">
                                                                 @csrf
                                                                 <input type="text" name="alasan" required placeholder="Alasan penolakan..." class="w-44 rounded-lg border border-[#dce4dc] px-2.5 py-1.5 text-xs">
-                                                                <button type="submit" class="rounded-lg bg-[#9a3b33] px-3 py-1.5 text-xs font-semibold text-white">Kirim</button>
+                                                                <button type="submit" style="background-color: #9a3b33; color: #ffffff;" class="shrink-0 rounded-lg bg-red-700 px-3 py-1.5 text-xs font-semibold text-white hover:bg-red-800">Kirim</button>
                                                             </form>
                                                         </details>
                                                     </div>
