@@ -33,12 +33,20 @@ return new class extends Migration
         // 5. Samakan tipe kolom referensi menjadi BIGINT UNSIGNED
         DB::statement("ALTER TABLE `audit_log` MODIFY `record_id` BIGINT UNSIGNED NULL");
         DB::statement("ALTER TABLE `kas_bss` MODIFY `referensi_id` BIGINT UNSIGNED NULL");
-        DB::statement("ALTER TABLE `riwayat_dana_tabungan` MODIFY `referensi_id` BIGINT UNSIGNED NULL");
+
+        // Instalasi baru tidak pernah membuat riwayat_dana_tabungan.
+        // Tabel penggantinya, mutasi_dana_tabungan, dibuat migrasi berikutnya
+        // dengan referensi_id BIGINT UNSIGNED NULL sejak awal.
+        if (Schema::hasTable('riwayat_dana_tabungan')) {
+            DB::statement("ALTER TABLE `riwayat_dana_tabungan` MODIFY `referensi_id` BIGINT UNSIGNED NULL");
+        }
     }
 
     public function down(): void
     {
-        DB::statement("ALTER TABLE `riwayat_dana_tabungan` MODIFY `referensi_id` INT NULL");
+        if (Schema::hasTable('riwayat_dana_tabungan')) {
+            DB::statement("ALTER TABLE `riwayat_dana_tabungan` MODIFY `referensi_id` INT NULL");
+        }
         DB::statement("ALTER TABLE `kas_bss` MODIFY `referensi_id` INT NULL");
         DB::statement("ALTER TABLE `audit_log` MODIFY `record_id` INT NULL");
 

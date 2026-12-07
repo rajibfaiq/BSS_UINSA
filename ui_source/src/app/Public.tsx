@@ -585,6 +585,7 @@ export function RegisterPage() {
   const [paymentMethod, setPaymentMethod] = useState("");
   const [showTransferModal, setShowTransferModal] = useState(false);
   const [transferProof, setTransferProof] = useState<{
+    file: File;
     name: string;
     dataUrl: string;
     sizeText: string;
@@ -595,7 +596,9 @@ export function RegisterPage() {
   const [password, setPassword] = useState("");
   const [confirmPassword, setConfirmPassword] = useState("");
   const [passwordError, setPasswordError] = useState("");
+  const [submitError, setSubmitError] = useState("");
   const [submitting, setSubmitting] = useState(false);
+  const [registrationId, setRegistrationId] = useState<number | null>(null);
 
   function handleFileChange(event: React.ChangeEvent<HTMLInputElement>) {
     const file = event.target.files?.[0];
@@ -615,6 +618,7 @@ export function RegisterPage() {
       const sizeKB = Math.round(file.size / 1024);
       const sizeText = sizeKB > 1024 ? `${(sizeKB / 1024).toFixed(1)} MB` : `${sizeKB} KB`;
       setTransferProof({
+        file,
         name: file.name,
         dataUrl,
         sizeText,
@@ -622,7 +626,66 @@ export function RegisterPage() {
       });
       setTransferError("");
     };
+    reader.onerror = () => {
+      setTransferError("Berkas bukti pembayaran tidak dapat dibaca. Silakan pilih ulang.");
+    };
     reader.readAsDataURL(file);
+  }
+
+  async function submitRegistration(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (password !== confirmPassword) {
+      setPasswordError("Konfirmasi kata sandi tidak cocok.");
+      return;
+    }
+    setPasswordError("");
+    if (paymentMethod === "Transfer" && !transferProof) {
+      setTransferError("Silakan unggah foto bukti transfer terlebih dahulu.");
+      setShowTransferModal(true);
+      return;
+    }
+
+    const formData = new FormData(event.currentTarget);
+    if (transferProof) {
+      formData.append("bukti_bayar", transferProof.file);
+    }
+    setSubmitting(true);
+    setSubmitError("");
+
+    try {
+      const response = await fetch("/api/v1/registrations", {
+        method: "POST",
+        headers: { Accept: "application/json" },
+        body: formData,
+      });
+      const payload = (await response.json()) as {
+        data?: { id?: number };
+        error?: { message?: string; details?: Record<string, string[]> };
+      };
+
+      if (!response.ok) {
+        const validationMessages = Object.values(payload.error?.details ?? {}).flat();
+        setSubmitError(
+          [payload.error?.message, ...validationMessages].filter(Boolean).join(" ") ||
+            "Pendaftaran tidak dapat dikirim. Silakan periksa kembali data Anda.",
+        );
+        return;
+      }
+
+      if (typeof payload.data?.id !== "number") {
+        setSubmitError("Pendaftaran belum dapat dikonfirmasi. Silakan coba kembali.");
+        return;
+      }
+
+      setRegistrationId(payload.data.id);
+      setDone(true);
+    } catch {
+      setSubmitError(
+        "Tidak dapat menghubungi server. Periksa koneksi internet Anda lalu coba kembali.",
+      );
+    } finally {
+      setSubmitting(false);
+    }
   }
 
   return (
@@ -651,8 +714,8 @@ export function RegisterPage() {
                 <p className="eyebrow">Pendaftaran terkirim</p>
                 <h2>Menunggu verifikasi Bendahara</h2>
                 <p>
-                  Kode pelacakan <strong>REG-2026-0183</strong>. Simpan kode ini untuk memeriksa
-                  status Menunggu, Aktif, atau Ditolak beserta alasannya.
+                  Nomor pendaftaran <strong>{registrationId}</strong>. Simpan nomor ini untuk
+                  memeriksa status pendaftaran Anda.
                 </p>
                 <Link className="button button-primary button-wide" to="/">
                   Kembali ke beranda
@@ -661,24 +724,7 @@ export function RegisterPage() {
             ) : (
               <form
                 className="auth-form"
-                onSubmit={(event) => {
-                  event.preventDefault();
-                  if (password !== confirmPassword) {
-                    setPasswordError("Konfirmasi kata sandi tidak cocok.");
-                    return;
-                  }
-                  setPasswordError("");
-                  if (paymentMethod === "Transfer" && !transferProof) {
-                    setTransferError("Silakan unggah foto bukti transfer terlebih dahulu.");
-                    setShowTransferModal(true);
-                    return;
-                  }
-                  setSubmitting(true);
-                  window.setTimeout(() => {
-                    setSubmitting(false);
-                    setDone(true);
-                  }, 500);
-                }}
+                onSubmit={submitRegistration}
               >
                 <div className="form-section-title">
                   <span>1</span>
@@ -690,12 +736,13 @@ export function RegisterPage() {
                 <div className="form-grid">
                   <label>
                     Nama lengkap
-                    <input required placeholder="Masukkan nama lengkap" />
+                    <input required name="nama_lengkap" placeholder="Masukkan nama lengkap" />
                   </label>
                   <label>
                     Kategori
                     <select
                       required
+                      name="kategori"
                       value={category}
                       onChange={(event) => setCategory(event.target.value)}
                     >
@@ -708,25 +755,43 @@ export function RegisterPage() {
                       <option>Umum</option>
                     </select>
                   </label>
-                  {category === "Mahasiswa" && (
+                  {category && (
                     <label>
-                      NIM
-                      <input required inputMode="numeric" placeholder="Masukkan NIM UINSA" />
-                    </label>
-                  )}
-                  {(category === "Dosen" || category === "Tenaga Kependidikan") && (
-                    <label>
-                      NIP
-                      <input required inputMode="numeric" placeholder="Masukkan NIP" />
+                      {category === "Mahasiswa"
+                        ? "NIM"
+                        : category === "Umum"
+                          ? "Nomor identitas"
+                          : "NIP"}
+                      <input
+                        required
+                        name="nim_nip_identitas"
+                        inputMode="numeric"
+                        placeholder={
+                          category === "Mahasiswa"
+                            ? "Masukkan NIM UINSA"
+                            : category === "Umum"
+                              ? "Masukkan nomor identitas"
+                              : "Masukkan NIP"
+                        }
+                      />
                     </label>
                   )}
                   <label>
                     Email
-                    <input required type="email" placeholder="nama@email.com" />
+                    <input required name="email" type="email" placeholder="nama@email.com" />
                   </label>
                   <label>
                     Nomor kontak
-                    <input required inputMode="tel" placeholder="08xxxxxxxxxx" />
+                    <input required name="no_hp" inputMode="tel" placeholder="08xxxxxxxxxx" />
+                  </label>
+                  <label>
+                    Alamat
+                    <textarea
+                      required
+                      name="alamat"
+                      rows={3}
+                      placeholder="Masukkan alamat lengkap"
+                    />
                   </label>
                 </div>
                 <div className="form-section-title">
@@ -742,6 +807,7 @@ export function RegisterPage() {
                     <input
                       required
                       minLength={8}
+                      name="password"
                       type="password"
                       placeholder="Minimal 8 karakter"
                       value={password}
@@ -756,6 +822,7 @@ export function RegisterPage() {
                     <input
                       required
                       minLength={8}
+                      name="confirm_password"
                       type="password"
                       placeholder="Ulangi kata sandi"
                       value={confirmPassword}
@@ -780,6 +847,7 @@ export function RegisterPage() {
                     Metode pembayaran
                     <select
                       required
+                      name="metode_pembayaran"
                       value={paymentMethod}
                       onChange={(event) => {
                         const val = event.target.value;
@@ -826,6 +894,11 @@ export function RegisterPage() {
                   <input type="checkbox" required />
                   Saya menyatakan data yang diisi benar dan siap mengikuti proses verifikasi.
                 </label>
+                {submitError && (
+                  <p className="field-error-text" role="alert">
+                    {submitError}
+                  </p>
+                )}
                 <button
                   className="button button-primary button-large button-wide"
                   type="submit"
